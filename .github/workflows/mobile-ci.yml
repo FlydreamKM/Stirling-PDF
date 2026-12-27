@@ -52,7 +52,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          compile_sdk="$(awk -F"'" '/compileSdkVersion =/{print $2}' mobile/android/variables.gradle)"
+          compile_sdk="$(awk '$1 == "compileSdkVersion" {gsub(/[^0-9]/, "", $3); print $3}' mobile/android/variables.gradle)"
           test -n "$compile_sdk"
           sdkmanager "platforms;android-$compile_sdk"
 
