@@ -79,6 +79,8 @@ jobs:
 
       - if: steps.meta.outputs.skip != 'true'
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - if: steps.meta.outputs.skip != 'true'
         name: Install the Android platform requested by Capacitor
