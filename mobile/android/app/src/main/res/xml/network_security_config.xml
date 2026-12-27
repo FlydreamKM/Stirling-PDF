@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Android's XML <domain-config> cannot express RFC 1918 LAN CIDR ranges (10/8, 172.16/12,
+        192.168/16) or arbitrary mDNS *.local hostnames. Cleartext traffic is therefore gated
+        strictly in code by UrlSecurityPolicy and OkHttp's UrlPolicyInterceptor: HTTPS is the
+        default, public HTTP is unconditionally forbidden, and cleartext HTTP is allowed only for
+        user-opted-in localhost / *.local / private LAN hosts. Only system-trusted CAs are used.
+    -->
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

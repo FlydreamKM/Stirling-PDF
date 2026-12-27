@@ -1,0 +1,90 @@
+name: Sync upstream for mobile
+
+on:
+  schedule:
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: mobile-sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Merge upstream main without overwriting mobile changes
+    runs-on: ubuntu-latest
+    outputs:
+      synced: ${{ steps.merge.outputs.synced }}
+      target_sha: ${{ steps.merge.outputs.target_sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Merge newly published upstream commits
+        id: merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git remote add upstream https://github.com/Stirling-Tools/Stirling-PDF.git
+          git fetch upstream main
+
+          behind="$(git rev-list --count HEAD..upstream/main)"
+          if [ "$behind" = '0' ]; then
+            echo 'Already up to date; no release will be created.'
+            echo 'synced=false' >> "$GITHUB_OUTPUT"
+            echo "target_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          upstream_sha="$(git rev-parse upstream/main)"
+          conflict_report="$RUNNER_TEMP/upstream-conflict.txt"
+          if ! git merge --no-edit upstream/main; then
+            {
+              echo "Automatic upstream merge failed for $upstream_sha."
+              echo
+              echo 'Conflicted files:'
+              git diff --name-only --diff-filter=U
+              echo
+              echo 'Resolve manually on main, then rerun this workflow. No force-push or ours/theirs overwrite was attempted.'
+            } | tee "$conflict_report"
+            git merge --abort
+
+            gh label create upstream-sync-conflict \
+              --description 'Automatic upstream merge needs manual resolution' \
+              --color D93F0B 2>/dev/null || true
+            existing="$(gh issue list --repo '${{ github.repository }}' \
+              --label upstream-sync-conflict --state open --limit 1 --json number --jq '.[0].number // empty')"
+            if [ -n "$existing" ]; then
+              gh issue comment "$existing" --repo '${{ github.repository }}' --body-file "$conflict_report"
+            else
+              gh issue create --repo '${{ github.repository }}' \
+                --title 'Upstream sync needs manual conflict resolution' \
+                --label upstream-sync-conflict --body-file "$conflict_report"
+            fi
+            exit 1
+          fi
+
+          git push origin main
+          head_sha="$(git rev-parse HEAD)"
+          test "$(gh api 'repos/${{ github.repository }}/commits/$head_sha' --jq .sha)" = "$head_sha"
+          echo 'synced=true' >> "$GITHUB_OUTPUT"
+          echo "target_sha=$head_sha" >> "$GITHUB_OUTPUT"
+
+  release:
+    name: Build the newly synced revision
+    needs: sync
+    if: needs.sync.outputs.synced == 'true'
+    uses: ./.github/workflows/mobile-release.yml
+    with:
+      target_sha: ${{ needs.sync.outputs.target_sha }}
+    secrets: inherit
