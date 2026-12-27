@@ -1,0 +1,24 @@
+# Web dependencies and build outputs
+node_modules/
+dist/
+coverage/
+*.local
+
+# Android local config and build outputs
+android/.gradle/
+android/local.properties
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/app/src/main/assets/public/
+android/.idea/
+android/*.iml
+android/captures/
+android/.cxx/
+android/.externalNativeBuild/
+
+# Keep Gradle wrapper files tracked despite root .gitignore (*.jar)
+!android/gradlew
+!android/gradlew.bat
+!android/gradle/wrapper/gradle-wrapper.jar
+!android/gradle/wrapper/gradle-wrapper.properties

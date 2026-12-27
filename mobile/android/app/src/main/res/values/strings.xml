@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Stirling PDF Hybrid</string>
+    <string name="title_activity_main">Stirling PDF Hybrid</string>
+    <string name="package_name">dev.flydreamkm.stirlingpdf</string>
+    <string name="custom_url_scheme">dev.flydreamkm.stirlingpdf</string>
+</resources>
