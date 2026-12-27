@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import type {
+  OutputMimeType,
   PageRange,
   PageRotation,
   PdfOutputFile,
@@ -31,8 +32,13 @@ export interface PdfToolsPlugin {
   saveToDownloads(options: {
     path: string;
     displayName?: string;
+    mimeType?: OutputMimeType;
   }): Promise<{ savedUri: string; displayName: string }>;
-  shareResult(options: { path: string; title?: string }): Promise<void>;
+  shareResult(options: {
+    path: string;
+    title?: string;
+    mimeType?: OutputMimeType;
+  }): Promise<void>;
 }
 
 const PdfTools = registerPlugin<PdfToolsPlugin>('PdfTools');
@@ -53,7 +59,12 @@ function assertNativeAvailable(): void {
 
 export function extractStructuredError(err: unknown): StructuredError {
   if (typeof err === 'object' && err !== null) {
-    const record = err as { code?: unknown; message?: unknown };
+    const record = err as {
+      code?: unknown;
+      message?: unknown;
+      data?: { httpStatus?: unknown };
+      httpStatus?: unknown;
+    };
     const code =
       typeof record.code === 'string' && record.code.trim()
         ? record.code
@@ -62,7 +73,9 @@ export function extractStructuredError(err: unknown): StructuredError {
       typeof record.message === 'string' && record.message.trim()
         ? record.message
         : '执行失败，请检查输入参数后重试。';
-    return { code, message };
+    const rawStatus = record.httpStatus ?? record.data?.httpStatus;
+    const httpStatus = typeof rawStatus === 'number' ? rawStatus : undefined;
+    return httpStatus !== undefined ? { code, message, httpStatus } : { code, message };
   }
   return {
     code: 'UNKNOWN_ERROR',
@@ -109,13 +122,18 @@ export const pdfBridge = {
   async saveToDownloads(
     path: string,
     displayName?: string,
+    mimeType?: OutputMimeType,
   ): Promise<{ savedUri: string; displayName: string }> {
     assertNativeAvailable();
-    return PdfTools.saveToDownloads({ path, displayName });
+    return PdfTools.saveToDownloads({ path, displayName, mimeType });
   },
 
-  async shareResult(path: string, title?: string): Promise<void> {
+  async shareResult(
+    path: string,
+    title?: string,
+    mimeType?: OutputMimeType,
+  ): Promise<void> {
     assertNativeAvailable();
-    await PdfTools.shareResult({ path, title });
+    await PdfTools.shareResult({ path, title, mimeType });
   },
 };

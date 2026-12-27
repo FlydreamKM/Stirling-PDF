@@ -47,7 +47,7 @@ export function ToolSelector({
               ? '本地'
               : decision.mode === 'requires_server'
                 ? '需服务器'
-                : '待接入';
+                : '远程';
 
           return (
             <button

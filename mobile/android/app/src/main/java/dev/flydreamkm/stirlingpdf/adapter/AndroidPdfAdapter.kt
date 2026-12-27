@@ -22,6 +22,7 @@ import dev.flydreamkm.stirlingpdf.engine.PdfOperationOutput
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -36,7 +37,8 @@ data class CachedOutputFile(
     val name: String,
     val path: String,
     val size: Long,
-    val pageCount: Int,
+    val pageCount: Int? = null,
+    val mimeType: String = AndroidPdfAdapter.PDF_MIME_TYPE,
 )
 
 data class SavedDownloadInfo(
@@ -46,7 +48,7 @@ data class SavedDownloadInfo(
 
 /**
  * Android platform adapter that bridges ContentResolver, app cache storage, MediaStore,
- * and FileProvider to the platform-independent [PdfEngine].
+ * and FileProvider to both the offline [PdfEngine] and remote output files (PDF / ZIP / TXT).
  */
 class AndroidPdfAdapter(
     private val context: Context,
@@ -54,6 +56,9 @@ class AndroidPdfAdapter(
 ) {
     private val appContext: Context = context.applicationContext
     private val outputsRootDir: File = File(appContext.cacheDir, OUTPUTS_DIR_NAME)
+
+    val outputsDirectory: File
+        get() = outputsRootDir
 
     fun ensureInitialized() {
         if (pdfBoxInitialized.compareAndSet(false, true)) {
@@ -100,6 +105,8 @@ class AndroidPdfAdapter(
             size = size,
         )
     }
+
+    fun openUriInputSource(uri: Uri): PdfInputSource = uriInputSource(uri)
 
     fun mergeUris(
         uris: List<Uri>,
@@ -159,16 +166,19 @@ class AndroidPdfAdapter(
     fun saveToDownloads(
         cachePath: String,
         requestedName: String?,
+        requestedMimeType: String? = null,
     ): SavedDownloadInfo {
         val sourceFile = resolveSafeOutputFile(cachePath)
-        val displayName = sanitizeFileName(
-            requestedName,
+        val mimeType = resolveOutputMimeType(sourceFile, requestedMimeType)
+        val expectedExtension = extensionForMimeType(mimeType)
+        val displayName = sanitizeOutputFileName(
+            raw = requestedName,
             defaultName = sourceFile.name,
-            ensurePdf = true,
+            expectedExtension = expectedExtension,
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            return saveWithMediaStoreDownloads(sourceFile, displayName)
+            return saveWithMediaStoreDownloads(sourceFile, displayName, mimeType)
         }
         return saveToLegacyDownloadsDir(sourceFile, displayName)
     }
@@ -176,20 +186,28 @@ class AndroidPdfAdapter(
     fun createShareIntent(
         cachePath: String,
         title: String?,
+        requestedMimeType: String? = null,
     ): Intent {
         val sourceFile = resolveSafeOutputFile(cachePath)
+        val mimeType = resolveOutputMimeType(sourceFile, requestedMimeType)
         val authority = "${appContext.packageName}.fileprovider"
         val contentUri = FileProvider.getUriForFile(appContext, authority, sourceFile)
 
+        val defaultChooserTitle = when (mimeType) {
+            ZIP_MIME_TYPE -> "分享 ZIP 压缩包"
+            TXT_MIME_TYPE -> "分享文本文件"
+            else -> "分享 PDF"
+        }
+
         val sendIntent = Intent(Intent.ACTION_SEND).apply {
-            type = PDF_MIME_TYPE
+            type = mimeType
             putExtra(Intent.EXTRA_STREAM, contentUri)
             putExtra(Intent.EXTRA_TITLE, title ?: sourceFile.name)
             clipData = ClipData.newRawUri(sourceFile.name, contentUri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
 
-        return Intent.createChooser(sendIntent, title ?: "分享 PDF")
+        return Intent.createChooser(sendIntent, title ?: defaultChooserTitle)
     }
 
     internal fun resolveSafeOutputFile(path: String): File {
@@ -211,7 +229,7 @@ class AndroidPdfAdapter(
         if (!candidate.exists() || !candidate.isFile) {
             throw PdfEngineException(
                 code = PdfErrorCode.FILE_NOT_FOUND,
-                message = "目标缓存 PDF 文件不存在或已被清理",
+                message = "目标缓存输出文件不存在或已被清理",
             )
         }
         return candidate
@@ -220,11 +238,12 @@ class AndroidPdfAdapter(
     private fun saveWithMediaStoreDownloads(
         sourceFile: File,
         displayName: String,
+        mimeType: String,
     ): SavedDownloadInfo {
         val resolver = appContext.contentResolver
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
-            put(MediaStore.MediaColumns.MIME_TYPE, PDF_MIME_TYPE)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
             put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
         }
@@ -353,15 +372,20 @@ class AndroidPdfAdapter(
             path = output.file.absolutePath,
             size = output.sizeBytes,
             pageCount = output.pageCount,
+            mimeType = PDF_MIME_TYPE,
         )
     }
 
     private fun resolveUniqueFile(directory: File, displayName: String): File {
-        val base = displayName.removeSuffix(".pdf")
+        val dotIndex = displayName.lastIndexOf('.')
+        val hasExt = dotIndex > 0 && dotIndex < displayName.length - 1
+        val base = if (hasExt) displayName.substring(0, dotIndex) else displayName
+        val ext = if (hasExt) displayName.substring(dotIndex) else ""
+
         var candidate = File(directory, displayName)
         var counter = 1
         while (candidate.exists()) {
-            candidate = File(directory, "${base}_${counter}.pdf")
+            candidate = File(directory, "${base}_${counter}$ext")
             counter += 1
         }
         return candidate
@@ -369,8 +393,85 @@ class AndroidPdfAdapter(
 
     companion object {
         const val OUTPUTS_DIR_NAME = "pdf_outputs"
-        private const val PDF_MIME_TYPE = "application/pdf"
+        const val PDF_MIME_TYPE = "application/pdf"
+        const val ZIP_MIME_TYPE = "application/zip"
+        const val TXT_MIME_TYPE = "text/plain"
         private val pdfBoxInitialized = AtomicBoolean(false)
+
+        fun resolveOutputMimeType(
+            sourceFile: File,
+            requestedMimeType: String? = null,
+        ): String {
+            val fromFile = mimeTypeFromFileName(sourceFile.name)
+            if (fromFile != null) {
+                return fromFile
+            }
+            val normalizedRequested = normalizeSupportedMimeType(requestedMimeType)
+            if (normalizedRequested != null) {
+                return normalizedRequested
+            }
+            throw PdfEngineException(
+                code = PdfErrorCode.INVALID_ARGUMENT,
+                message = "不支持的输出文件类型，仅支持 PDF、ZIP 和 TXT 文件",
+            )
+        }
+
+        fun mimeTypeFromFileName(fileName: String): String? {
+            val lower = fileName.trim().lowercase(Locale.ROOT)
+            return when {
+                lower.endsWith(".pdf") -> PDF_MIME_TYPE
+                lower.endsWith(".zip") -> ZIP_MIME_TYPE
+                lower.endsWith(".txt") -> TXT_MIME_TYPE
+                else -> null
+            }
+        }
+
+        fun normalizeSupportedMimeType(raw: String?): String? {
+            return when (raw?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)) {
+                PDF_MIME_TYPE -> PDF_MIME_TYPE
+                ZIP_MIME_TYPE, "application/x-zip-compressed" -> ZIP_MIME_TYPE
+                TXT_MIME_TYPE -> TXT_MIME_TYPE
+                else -> null
+            }
+        }
+
+        fun extensionForMimeType(mimeType: String): String = when (mimeType) {
+            PDF_MIME_TYPE -> ".pdf"
+            ZIP_MIME_TYPE -> ".zip"
+            TXT_MIME_TYPE -> ".txt"
+            else -> throw PdfEngineException(
+                code = PdfErrorCode.INVALID_ARGUMENT,
+                message = "不支持的输出 MIME 类型：$mimeType",
+            )
+        }
+
+        fun sanitizeOutputFileName(
+            raw: String?,
+            defaultName: String,
+            expectedExtension: String,
+        ): String {
+            val normalizedExt = if (expectedExtension.startsWith('.')) {
+                expectedExtension.lowercase(Locale.ROOT)
+            } else {
+                ".${expectedExtension.lowercase(Locale.ROOT)}"
+            }
+            val trimmed = raw?.trim().orEmpty()
+            val candidate = if (trimmed.isEmpty()) defaultName.trim() else trimmed
+            if (candidate.isEmpty()) {
+                return "output$normalizedExt"
+            }
+            if (candidate.contains('/') || candidate.contains('\\') || candidate.contains("..") || candidate.contains('\u0000')) {
+                throw PdfEngineException(
+                    code = PdfErrorCode.INVALID_ARGUMENT,
+                    message = "输出文件名包含非法路径字符",
+                )
+            }
+            return if (candidate.lowercase(Locale.ROOT).endsWith(normalizedExt)) {
+                candidate
+            } else {
+                "$candidate$normalizedExt"
+            }
+        }
 
         fun sanitizeFileName(
             raw: String?,
@@ -387,7 +488,7 @@ class AndroidPdfAdapter(
                     message = "输出文件名包含非法路径字符",
                 )
             }
-            return if (ensurePdf && !trimmed.lowercase().endsWith(".pdf")) {
+            return if (ensurePdf && !trimmed.lowercase(Locale.ROOT).endsWith(".pdf")) {
                 "$trimmed.pdf"
             } else {
                 trimmed

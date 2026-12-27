@@ -1,4 +1,8 @@
 import type {
+  CompressParams,
+  OcrParams,
+  OcrRenderType,
+  OcrType,
   PageRange,
   PageRotation,
   RotationAngle,
@@ -6,9 +10,22 @@ import type {
 } from './types';
 
 export const ALLOWED_ROTATION_ANGLES: readonly RotationAngle[] = [90, 180, 270];
+export const MIN_OPTIMIZE_LEVEL = 1;
+export const MAX_OPTIMIZE_LEVEL = 9;
+export const ALLOWED_OCR_TYPES: readonly OcrType[] = [
+  'skip-text',
+  'force-ocr',
+  'Normal',
+];
+export const ALLOWED_OCR_RENDER_TYPES: readonly OcrRenderType[] = [
+  'hocr',
+  'sandwich',
+];
 
 const UNSAFE_NAME_PATTERN = /[\\/\0]|\.\./;
 const RANGE_TOKEN_PATTERN = /^(\d+)(?:\s*-\s*(\d+))?$/;
+const OCR_LANGUAGE_CODE_PATTERN = /^[a-zA-Z0-9_-]{2,20}$/;
+const CONTENT_URI_PREFIX = 'content://';
 
 export function isAllowedRotationAngle(value: number): value is RotationAngle {
   return (
@@ -308,6 +325,190 @@ export function validateRotateParams(
       uri: trimmedUri,
       rotations: rulesResult.value,
       outputName: nameResult.value,
+    },
+  };
+}
+
+function validateRemoteContentUri(
+  uri: string | null | undefined,
+  missingMessage: string,
+): ValidationResult<string> {
+  const trimmedUri = (uri ?? '').trim();
+  if (!trimmedUri) {
+    return {
+      ok: false,
+      error: {
+        code: 'MISSING_SOURCE_FILE',
+        field: 'uri',
+        message: missingMessage,
+      },
+    };
+  }
+  if (!trimmedUri.toLowerCase().startsWith(CONTENT_URI_PREFIX)) {
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_URI_SCHEME',
+        field: 'uri',
+        message: '远程任务仅接受 Android content:// URI，不支持本地路径或二进制数据。',
+      },
+    };
+  }
+  return { ok: true, value: trimmedUri };
+}
+
+export function validateCompressParams(input: {
+  uri: string | null | undefined;
+  fileName?: string;
+  optimizeLevel: number;
+  grayscale?: boolean;
+  linearize?: boolean;
+}): ValidationResult<CompressParams> {
+  const uriCheck = validateRemoteContentUri(
+    input.uri,
+    '请先选择 1 个需要压缩的 PDF 文件。',
+  );
+  if (!uriCheck.ok) {
+    return uriCheck;
+  }
+
+  if (
+    !Number.isInteger(input.optimizeLevel) ||
+    input.optimizeLevel < MIN_OPTIMIZE_LEVEL ||
+    input.optimizeLevel > MAX_OPTIMIZE_LEVEL
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_OPTIMIZE_LEVEL',
+        field: 'optimizeLevel',
+        message: `压缩级别必须为 ${MIN_OPTIMIZE_LEVEL} 到 ${MAX_OPTIMIZE_LEVEL} 之间的整数。`,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      uri: uriCheck.value,
+      fileName: input.fileName?.trim() || undefined,
+      optimizeLevel: input.optimizeLevel,
+      grayscale: Boolean(input.grayscale),
+      linearize: Boolean(input.linearize),
+    },
+  };
+}
+
+export function parseOcrLanguages(
+  input: string | readonly string[],
+): ValidationResult<string[]> {
+  const rawTokens =
+    typeof input === 'string'
+      ? input.split(/[,，;；+\s]+/)
+      : input.flatMap((item) => item.split(/[,，;；+\s]+/));
+
+  const unique: string[] = [];
+  const seen = new Set<string>();
+
+  for (const token of rawTokens) {
+    const cleaned = token.trim();
+    if (!cleaned) continue;
+    if (!OCR_LANGUAGE_CODE_PATTERN.test(cleaned)) {
+      return {
+        ok: false,
+        error: {
+          code: 'INVALID_OCR_LANGUAGE',
+          field: 'languages',
+          message: `OCR 语言代码格式无效：“${cleaned}”，请使用 Tesseract 语言代码（如 eng、chi_sim）。`,
+        },
+      };
+    }
+    if (!seen.has(cleaned)) {
+      seen.add(cleaned);
+      unique.push(cleaned);
+    }
+  }
+
+  if (unique.length === 0) {
+    return {
+      ok: false,
+      error: {
+        code: 'EMPTY_OCR_LANGUAGES',
+        field: 'languages',
+        message: '请至少选择或输入一种 OCR 识别语言（例如 eng 或 chi_sim）。',
+      },
+    };
+  }
+
+  return { ok: true, value: unique };
+}
+
+export function validateOcrParams(input: {
+  uri: string | null | undefined;
+  fileName?: string;
+  languages: string | readonly string[];
+  ocrType: string;
+  ocrRenderType: string;
+  sidecar?: boolean;
+  deskew?: boolean;
+  rotatePages?: boolean;
+  clean?: boolean;
+  cleanFinal?: boolean;
+  removeImagesAfter?: boolean;
+}): ValidationResult<OcrParams> {
+  const uriCheck = validateRemoteContentUri(
+    input.uri,
+    '请先选择 1 个需要执行 OCR 的 PDF 文件。',
+  );
+  if (!uriCheck.ok) {
+    return uriCheck;
+  }
+
+  const langCheck = parseOcrLanguages(input.languages);
+  if (!langCheck.ok) {
+    return langCheck;
+  }
+
+  if (!(ALLOWED_OCR_TYPES as readonly string[]).includes(input.ocrType)) {
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_OCR_TYPE',
+        field: 'ocrType',
+        message: `OCR 模式无效：“${input.ocrType}”，仅支持 skip-text、force-ocr 或 Normal。`,
+      },
+    };
+  }
+
+  if (
+    !(ALLOWED_OCR_RENDER_TYPES as readonly string[]).includes(
+      input.ocrRenderType,
+    )
+  ) {
+    return {
+      ok: false,
+      error: {
+        code: 'INVALID_OCR_RENDER_TYPE',
+        field: 'ocrRenderType',
+        message: `OCR 渲染类型无效：“${input.ocrRenderType}”，仅支持 hocr 或 sandwich。`,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    value: {
+      uri: uriCheck.value,
+      fileName: input.fileName?.trim() || undefined,
+      languages: langCheck.value,
+      ocrType: input.ocrType as OcrType,
+      ocrRenderType: input.ocrRenderType as OcrRenderType,
+      sidecar: Boolean(input.sidecar),
+      deskew: Boolean(input.deskew),
+      rotatePages: Boolean(input.rotatePages),
+      clean: Boolean(input.clean) || Boolean(input.cleanFinal),
+      cleanFinal: Boolean(input.cleanFinal),
+      removeImagesAfter: Boolean(input.removeImagesAfter),
     },
   };
 }

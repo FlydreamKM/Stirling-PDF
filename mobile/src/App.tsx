@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { CompressForm } from './components/CompressForm';
 import { FileList } from './components/FileList';
 import { MergeForm } from './components/MergeForm';
+import { OcrForm } from './components/OcrForm';
 import { PawMark } from './components/PawMark';
 import { ResultPanel } from './components/ResultPanel';
 import { RotateForm } from './components/RotateForm';
@@ -9,6 +11,8 @@ import { SplitForm } from './components/SplitForm';
 import { ToolSelector } from './components/ToolSelector';
 import { resolveTaskRoute } from './domain/routing';
 import type {
+  CompressParams,
+  OcrParams,
   PageRange,
   PageRotation,
   PdfOutputFile,
@@ -23,6 +27,7 @@ import {
   isNativeAndroidAvailable,
   pdfBridge,
 } from './native/pdfBridge';
+import { remoteBridge } from './native/remoteBridge';
 
 export function App() {
   const [files, setFiles] = useState<PickedPdfFile[]>([]);
@@ -38,6 +43,28 @@ export function App() {
 
   const nativeAvailable = isNativeAndroidAvailable();
   const routeDecision = resolveTaskRoute(selectedTool, serverConfig);
+
+  useEffect(() => {
+    if (!nativeAvailable) {
+      return;
+    }
+    let cancelled = false;
+    remoteBridge
+      .getServerConfig()
+      .then((loaded) => {
+        if (!cancelled) {
+          setServerConfig(loaded);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setError(extractStructuredError(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [nativeAvailable]);
 
   async function handlePickFiles() {
     setError(null);
@@ -91,6 +118,7 @@ export function App() {
       const outputFiles = await pdfBridge.mergePdfs(uris, outputName);
       setResult({
         tool: 'merge',
+        source: 'local',
         files: outputFiles,
         completedAt: new Date().toISOString(),
       });
@@ -113,6 +141,7 @@ export function App() {
       const outputFiles = await pdfBridge.splitPdf(uri, ranges, outputPrefix);
       setResult({
         tool: 'split',
+        source: 'local',
         files: outputFiles,
         completedAt: new Date().toISOString(),
       });
@@ -135,6 +164,45 @@ export function App() {
       const outputFiles = await pdfBridge.rotatePdf(uri, rotations, outputName);
       setResult({
         tool: 'rotate',
+        source: 'local',
+        files: outputFiles,
+        completedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      setError(extractStructuredError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCompress(params: CompressParams) {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const outputFiles = await remoteBridge.compressPdf(params);
+      setResult({
+        tool: 'compress',
+        source: 'remote',
+        files: outputFiles,
+        completedAt: new Date().toISOString(),
+      });
+    } catch (err) {
+      setError(extractStructuredError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleOcr(params: OcrParams) {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const outputFiles = await remoteBridge.ocrPdf(params);
+      setResult({
+        tool: 'ocr',
+        source: 'remote',
         files: outputFiles,
         completedAt: new Date().toISOString(),
       });
@@ -150,7 +218,11 @@ export function App() {
     setNotice(null);
     setBusyFileId(file.id);
     try {
-      const saved = await pdfBridge.saveToDownloads(file.path, file.name);
+      const saved = await pdfBridge.saveToDownloads(
+        file.path,
+        file.name,
+        file.mimeType,
+      );
       setNotice(`已保存到系统下载目录：${saved.displayName}`);
     } catch (err) {
       setError(extractStructuredError(err));
@@ -164,7 +236,7 @@ export function App() {
     setNotice(null);
     setBusyFileId(file.id);
     try {
-      await pdfBridge.shareResult(file.path, file.name);
+      await pdfBridge.shareResult(file.path, file.name, file.mimeType);
     } catch (err) {
       setError(extractStructuredError(err));
     } finally {
@@ -182,7 +254,9 @@ export function App() {
           <div>
             <h1 className="brand-title">Stirling PDF Hybrid</h1>
             <p className="brand-subtitle">
-              {nativeAvailable ? 'Android 离线引擎就绪' : 'Web 预览模式（无原生插件）'}
+              {nativeAvailable
+                ? '离线引擎 + 远程通道就绪'
+                : 'Web 预览模式（无原生插件）'}
             </p>
           </div>
         </div>
@@ -192,7 +266,11 @@ export function App() {
           className={`btn btn-sm ${serverConfig ? 'btn-secondary' : 'btn-ghost'}`}
           onClick={() => setShowServerPanel((open) => !open)}
         >
-          {serverConfig ? '服务器已填(占位)' : '服务器设置'}
+          {serverConfig
+            ? serverConfig.hasApiKey
+              ? '服务器已配置 · Key'
+              : '服务器已配置 · 无鉴权'
+            : '服务器设置'}
         </button>
       </header>
 
@@ -200,7 +278,8 @@ export function App() {
         {showServerPanel && (
           <ServerSettingsPanel
             serverConfig={serverConfig}
-            onSaveConfig={setServerConfig}
+            onConfigChange={setServerConfig}
+            onNotice={setNotice}
             onClose={() => setShowServerPanel(false)}
           />
         )}
@@ -267,10 +346,10 @@ export function App() {
               }`}
             >
               {routeDecision.mode === 'local'
-                ? '本地路由'
+                ? '本地离线'
                 : routeDecision.mode === 'requires_server'
                   ? '需要服务器'
-                  : '远程占位'}
+                  : '远程执行'}
             </span>
           </div>
 
@@ -301,23 +380,37 @@ export function App() {
                 />
               )}
             </>
+          ) : routeDecision.mode === 'remote' ? (
+            <>
+              {routeDecision.tool === 'compress' && (
+                <CompressForm
+                  files={files}
+                  serverUrl={routeDecision.serverUrl}
+                  busy={busy}
+                  onSubmit={handleCompress}
+                  onValidationError={setError}
+                />
+              )}
+              {routeDecision.tool === 'ocr' && (
+                <OcrForm
+                  files={files}
+                  serverUrl={routeDecision.serverUrl}
+                  busy={busy}
+                  onSubmit={handleOcr}
+                  onValidationError={setError}
+                />
+              )}
+            </>
           ) : (
             <div className="remote-placeholder">
-              <p className="remote-title">
-                {routeDecision.mode === 'requires_server'
-                  ? '该工具需要连接远程服务器'
-                  : '远程任务执行通道尚未接入'}
-              </p>
+              <p className="remote-title">该工具需要连接远程 Stirling-PDF 服务器</p>
               <p className="remote-desc">{routeDecision.reason}</p>
-              {routeDecision.mode === 'remote' && (
-                <p className="remote-url mono">占位目标：{routeDecision.serverUrl}</p>
-              )}
               <button
                 type="button"
                 className="btn btn-secondary btn-sm"
                 onClick={() => setShowServerPanel(true)}
               >
-                打开服务器设置占位
+                配置 Stirling-PDF 服务器
               </button>
             </div>
           )}

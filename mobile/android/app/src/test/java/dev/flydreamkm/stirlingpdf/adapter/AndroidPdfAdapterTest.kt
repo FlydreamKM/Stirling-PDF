@@ -59,4 +59,34 @@ class AndroidPdfAdapterTest {
             assertEquals(PdfErrorCode.INVALID_ARGUMENT, ex.code)
         }
     }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun generalizesMimeTypesAndShareIntentsForPdfZipAndTxt() {
+        val context = RuntimeEnvironment.getApplication()
+        val adapter = AndroidPdfAdapter(context)
+        val jobDir = File(context.cacheDir, "${AndroidPdfAdapter.OUTPUTS_DIR_NAME}/job-multi").apply { mkdirs() }
+        val pdfFile = File(jobDir, "out.pdf").apply { writeBytes("%PDF-1.4\n".toByteArray()) }
+        val zipFile = File(jobDir, "out.zip").apply { writeBytes(byteArrayOf(0x50, 0x4B, 0x03, 0x04)) }
+        val txtFile = File(jobDir, "out.txt").apply { writeText("hello ocr") }
+
+        try {
+            assertEquals(AndroidPdfAdapter.PDF_MIME_TYPE, AndroidPdfAdapter.resolveOutputMimeType(pdfFile))
+            assertEquals(AndroidPdfAdapter.ZIP_MIME_TYPE, AndroidPdfAdapter.resolveOutputMimeType(zipFile))
+            assertEquals(AndroidPdfAdapter.TXT_MIME_TYPE, AndroidPdfAdapter.resolveOutputMimeType(txtFile))
+
+            assertEquals("archive.zip", AndroidPdfAdapter.sanitizeOutputFileName("archive", "out.zip", ".zip"))
+            assertEquals("notes.txt", AndroidPdfAdapter.sanitizeOutputFileName("notes", "out.txt", ".txt"))
+
+            val zipChooser = adapter.createShareIntent(zipFile.absolutePath, "分享 ZIP")
+            val zipInner = zipChooser.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)
+            assertEquals(AndroidPdfAdapter.ZIP_MIME_TYPE, zipInner?.type)
+
+            val txtChooser = adapter.createShareIntent(txtFile.absolutePath, "分享 TXT")
+            val txtInner = txtChooser.getParcelableExtra<android.content.Intent>(android.content.Intent.EXTRA_INTENT)
+            assertEquals(AndroidPdfAdapter.TXT_MIME_TYPE, txtInner?.type)
+        } finally {
+            jobDir.deleteRecursively()
+        }
+    }
 }

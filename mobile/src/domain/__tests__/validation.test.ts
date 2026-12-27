@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
   isAllowedRotationAngle,
+  parseOcrLanguages,
   parseSplitRanges,
+  validateCompressParams,
   validateMergeParams,
+  validateOcrParams,
   validateRotateParams,
   validateRotationRules,
   validateSplitParams,
@@ -172,6 +175,149 @@ describe('validateRotationRules & validateRotateParams', () => {
     expect(oob.ok).toBe(false);
     if (!oob.ok) {
       expect(oob.error.code).toBe('PAGE_OUT_OF_BOUNDS');
+    }
+  });
+});
+
+describe('validateCompressParams', () => {
+  it('accepts valid content:// URI and optimizeLevel 1..9 with boolean flags', () => {
+    const res = validateCompressParams({
+      uri: 'content://com.android.providers.downloads/document/42',
+      fileName: 'report.pdf',
+      optimizeLevel: 7,
+      grayscale: true,
+      linearize: true,
+    });
+    expect(res).toEqual({
+      ok: true,
+      value: {
+        uri: 'content://com.android.providers.downloads/document/42',
+        fileName: 'report.pdf',
+        optimizeLevel: 7,
+        grayscale: true,
+        linearize: true,
+      },
+    });
+  });
+
+  it('rejects non-content URIs and out-of-range optimizeLevel', () => {
+    const nonContent = validateCompressParams({
+      uri: 'file:///sdcard/doc.pdf',
+      optimizeLevel: 5,
+    });
+    expect(nonContent.ok).toBe(false);
+    if (!nonContent.ok) {
+      expect(nonContent.error.code).toBe('INVALID_URI_SCHEME');
+    }
+
+    for (const badLevel of [0, 10, 4.5, Number.NaN]) {
+      const res = validateCompressParams({
+        uri: 'content://doc/1',
+        optimizeLevel: badLevel,
+      });
+      expect(res.ok).toBe(false);
+      if (!res.ok) {
+        expect(res.error.code).toBe('INVALID_OPTIMIZE_LEVEL');
+      }
+    }
+  });
+});
+
+describe('parseOcrLanguages & validateOcrParams', () => {
+  it('parses and deduplicates Tesseract language lists from strings and arrays', () => {
+    expect(parseOcrLanguages('eng, chi_sim，eng + jpn')).toEqual({
+      ok: true,
+      value: ['eng', 'chi_sim', 'jpn'],
+    });
+    expect(parseOcrLanguages(['eng', 'chi_tra'])).toEqual({
+      ok: true,
+      value: ['eng', 'chi_tra'],
+    });
+  });
+
+  it('validates OCR parameters and enforces clean when cleanFinal is enabled', () => {
+    const res = validateOcrParams({
+      uri: 'content://doc/9',
+      fileName: 'scan.pdf',
+      languages: 'eng, chi_sim',
+      ocrType: 'skip-text',
+      ocrRenderType: 'hocr',
+      sidecar: true,
+      clean: false,
+      cleanFinal: true,
+    });
+    expect(res).toEqual({
+      ok: true,
+      value: {
+        uri: 'content://doc/9',
+        fileName: 'scan.pdf',
+        languages: ['eng', 'chi_sim'],
+        ocrType: 'skip-text',
+        ocrRenderType: 'hocr',
+        sidecar: true,
+        deskew: false,
+        rotatePages: false,
+        clean: true,
+        cleanFinal: true,
+        removeImagesAfter: false,
+      },
+    });
+  });
+
+  it('rejects missing/invalid languages, non-content URIs, and invalid ocrType/ocrRenderType', () => {
+    const emptyLang = validateOcrParams({
+      uri: 'content://doc/1',
+      languages: '   ',
+      ocrType: 'skip-text',
+      ocrRenderType: 'hocr',
+    });
+    expect(emptyLang.ok).toBe(false);
+    if (!emptyLang.ok) {
+      expect(emptyLang.error.code).toBe('EMPTY_OCR_LANGUAGES');
+    }
+
+    const badLang = validateOcrParams({
+      uri: 'content://doc/1',
+      languages: 'eng, ../bad',
+      ocrType: 'skip-text',
+      ocrRenderType: 'hocr',
+    });
+    expect(badLang.ok).toBe(false);
+    if (!badLang.ok) {
+      expect(badLang.error.code).toBe('INVALID_OCR_LANGUAGE');
+    }
+
+    const badType = validateOcrParams({
+      uri: 'content://doc/1',
+      languages: ['eng'],
+      ocrType: 'invalid-mode',
+      ocrRenderType: 'hocr',
+    });
+    expect(badType.ok).toBe(false);
+    if (!badType.ok) {
+      expect(badType.error.code).toBe('INVALID_OCR_TYPE');
+    }
+
+    const badRender = validateOcrParams({
+      uri: 'content://doc/1',
+      languages: ['eng'],
+      ocrType: 'force-ocr',
+      ocrRenderType: 'pdfa',
+    });
+    expect(badRender.ok).toBe(false);
+    if (!badRender.ok) {
+      expect(badRender.error.code).toBe('INVALID_OCR_RENDER_TYPE');
+    }
+
+    const badUri = validateOcrParams({
+      uri: 'data:application/pdf;base64,JVBERi0=',
+      languages: ['eng'],
+      ocrType: 'skip-text',
+      ocrRenderType: 'hocr',
+    });
+    expect(badUri.ok).toBe(false);
+    if (!badUri.ok) {
+      expect(badUri.error.code).toBe('INVALID_URI_SCHEME');
     }
   });
 });

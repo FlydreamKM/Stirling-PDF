@@ -8,8 +8,21 @@ export type LocalPdfToolId = 'merge' | 'split' | 'rotate';
 export type RemoteOnlyToolId = 'compress' | 'ocr';
 export type PdfToolId = LocalPdfToolId | RemoteOnlyToolId;
 
+export type OutputMimeType =
+  | 'application/pdf'
+  | 'application/zip'
+  | 'text/plain';
+
 export interface ServerConfig {
   baseUrl: string;
+  allowCleartextLocalHttp: boolean;
+  hasApiKey: boolean;
+}
+
+export interface ServerStatusResult {
+  status: string;
+  version: string | null;
+  latencyMs: number;
 }
 
 export type RouteDecision =
@@ -22,7 +35,6 @@ export type RouteDecision =
       mode: 'remote';
       tool: RemoteOnlyToolId;
       serverUrl: string;
-      implemented: false;
       reason: string;
     }
   | {
@@ -43,18 +55,45 @@ export interface PageRotation {
   degrees: RotationAngle;
 }
 
+export type OcrType = 'skip-text' | 'force-ocr' | 'Normal';
+export type OcrRenderType = 'hocr' | 'sandwich';
+
+export interface CompressParams {
+  uri: string;
+  fileName?: string;
+  optimizeLevel: number;
+  grayscale: boolean;
+  linearize: boolean;
+}
+
+export interface OcrParams {
+  uri: string;
+  fileName?: string;
+  languages: string[];
+  ocrType: OcrType;
+  ocrRenderType: OcrRenderType;
+  sidecar: boolean;
+  deskew?: boolean;
+  rotatePages?: boolean;
+  clean?: boolean;
+  cleanFinal?: boolean;
+  removeImagesAfter?: boolean;
+}
+
 export interface PdfOutputFile {
   id: string;
   name: string;
   path: string;
   size: number;
-  pageCount: number;
+  mimeType?: OutputMimeType;
+  pageCount?: number | null;
 }
 
 export interface StructuredError {
   code: string;
   message: string;
   field?: string;
+  httpStatus?: number;
 }
 
 export type ValidationResult<T> =
@@ -62,7 +101,8 @@ export type ValidationResult<T> =
   | { ok: false; error: StructuredError };
 
 export interface TaskResult {
-  tool: LocalPdfToolId;
+  tool: PdfToolId;
+  source: 'local' | 'remote';
   files: PdfOutputFile[];
   completedAt: string;
 }

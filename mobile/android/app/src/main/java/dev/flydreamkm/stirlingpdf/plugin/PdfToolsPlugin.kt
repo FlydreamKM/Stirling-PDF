@@ -157,10 +157,11 @@ class PdfToolsPlugin : Plugin() {
             return
         }
         val displayName = call.getString("displayName")
+        val mimeType = call.getString("mimeType")
 
         workerExecutor.execute {
             try {
-                val saved = adapter.saveToDownloads(path, displayName)
+                val saved = adapter.saveToDownloads(path, displayName, mimeType)
                 call.resolve(
                     JSObject().apply {
                         put("savedUri", saved.savedUri)
@@ -184,9 +185,10 @@ class PdfToolsPlugin : Plugin() {
             return
         }
         val title = call.getString("title")
+        val mimeType = call.getString("mimeType")
 
         try {
-            val chooserIntent = adapter.createShareIntent(path, title)
+            val chooserIntent = adapter.createShareIntent(path, title, mimeType)
             val hostActivity = activity
             if (hostActivity != null) {
                 hostActivity.startActivity(chooserIntent)
@@ -346,7 +348,10 @@ class PdfToolsPlugin : Plugin() {
                     put("name", file.name)
                     put("path", file.path)
                     put("size", file.size)
-                    put("pageCount", file.pageCount)
+                    put("mimeType", file.mimeType)
+                    if (file.pageCount != null) {
+                        put("pageCount", file.pageCount)
+                    }
                 },
             )
         }
